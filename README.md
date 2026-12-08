@@ -14,6 +14,7 @@ Browser-Tool zum Erstellen von Lageplänen für Protokolle von Baulärmmessungen
 - Blatt im Format A4 quer mit Legende, Nordpfeil, Maßstab
 - **Bildexport für das Protokoll:** „Bild speichern (PNG)“ (2200 × 1556 px, doppelte Auflösung) oder „Bild kopieren“ und direkt in Word einfügen; zusätzlich Drucken / PDF
 - Tabelle in die Zwischenablage (für Excel/Word), Projekt als JSON speichern/laden, Autospeicherung im Browser
+- Start mit Deutschlandkarte; „Alles zurücksetzen“ (Sicherheitsabfrage per zweitem Klick) löscht Punkte, Titel, Einstellungen und den Browser-Speicher
 
 ## Hinweise
 
