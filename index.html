@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lageplan Baulärmmessung</title>
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
 <style>
 :root{--ink:#1d2327;--mut:#5b6670;--line:#d5dadf;--bg:#f3f5f7;--acc:#0a6e5a}
 *{box-sizing:border-box}
@@ -70,6 +70,10 @@ td input,td select{padding:2px 4px;font-size:12px}
   <label>Adresse suchen (OpenStreetMap)</label>
   <div class="row"><input type="text" id="q" placeholder="z. B. Bahnhof Timmendorfer Strand"><button id="go" style="flex:none">Suchen</button></div>
 
+  <label>Kartengrundlage</label>
+  <select id="base"></select>
+  <p class="hint" id="basehint"></p>
+
   <h2>Punkte setzen</h2>
   <div class="row modes">
     <button data-m="A">Baumaschine (A)</button>
@@ -77,14 +81,20 @@ td input,td select{padding:2px 4px;font-size:12px}
     <button data-m="M">Messort (M)</button>
   </div>
   <p class="hint">Typ wählen, dann in die Karte klicken. Punkte sind verschiebbar. Esc beendet das Setzen.</p>
-  <table><thead><tr><th>Typ</th><th>Bezeichnung</th><th>Bezug (Quelle)</th><th></th></tr></thead><tbody id="plist"></tbody></table>
+  <table><thead><tr><th>Typ</th><th>Bezeichnung</th><th></th></tr></thead><tbody id="plist"></tbody></table>
+
+  <h2>Maschinen und Messwerte</h2>
+  <p class="hint">Je Maschine: Messort und dort gemessener Pegel dieser Maschine (z. B. Einzelmessung bei Betrieb nur dieser Maschine). Mehrere Maschinen dürfen denselben Messort haben.</p>
+  <div id="mach"></div>
+  <label>Entfernungslinien zu den Immissionsorten</label>
+  <select id="lines"><option value="all">von allen Maschinen</option><option value="max">nur von der maßgeblichen (lautesten) Maschine je IO</option></select>
 
   <h2>Entfernungskorrektur</h2>
   <div class="row">
     <div><label>Ausbreitungsansatz</label>
     <select id="k"><option value="20">Punktquelle: 20·lg(sI/sM) – 6 dB je Abstandsverdopplung</option><option value="10">Linienquelle: 10·lg(sI/sM) – 3 dB je Abstandsverdopplung</option></select></div>
   </div>
-  <p class="hint">ΔL = k·lg(s<sub>I</sub>/s<sub>M</sub>) mit s<sub>M</sub> = Abstand Quelle–Messort, s<sub>I</sub> = Abstand Quelle–Immissionsort. L<sub>I</sub> = L<sub>M</sub> − ΔL. Positiver Wert = Pegelabnahme zum IO.</p>
+  <p class="hint">Je Maschine: ΔL = k·lg(s<sub>I</sub>/s<sub>M</sub>) mit s<sub>M</sub> = Abstand Maschine–Messort, s<sub>I</sub> = Abstand Maschine–IO; L<sub>I</sub> = L<sub>M</sub> − ΔL. Mehrere Maschinen: energetische Summe L<sub>I,ges</sub> = 10·lg Σ 10<sup>0,1·L<sub>I,j</sub></sup>.</p>
   <div id="corr"></div>
 
   <h2>Projekt</h2>
@@ -117,13 +127,13 @@ td input,td select{padding:2px 4px;font-size:12px}
       <div class="stamp" id="stamp"></div>
       <div class="foot">
         <svg width="22" height="40" viewBox="0 0 22 40"><path d="M11 2 L20 34 L11 27 L2 34 Z" fill="#fff" stroke="#000" stroke-width="1.4"/><path d="M11 2 L11 27 L2 34 Z" fill="#000"/><text x="11" y="40" font-size="0" text-anchor="middle">N</text></svg>
-        <div>Kartengrundlage:<br>© OpenStreetMap und Mitwirkende, CC-BY-SA</div>
+        <div>Kartengrundlage:<br><span id="lsrc"></span></div>
       </div>
     </div>
   </div>
 </main>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="vendor/leaflet/leaflet.js"></script>
 <script>
 {
 const KEY = 'laermLageplan.v1';
@@ -138,27 +148,66 @@ const RICHTWERTE = [ // AVV Baulärm Nr. 3.1.1, dB(A) tags / nachts
 ];
 const NAMES = {A:'Baumaschine', I:'Immissionsort', M:'Messort'};
 const DE = [[47.27, 5.87], [55.06, 15.04]]; // Deutschland (Bounding Box)
-const fresh = () => ({title:'Baustelle\nOrt', k:20, view:null, pts:[], seq:1});
+const MONAT = new Date().toLocaleDateString('de-DE', {month:'long', year:'numeric'});
+const BM = v => 'https://sgx.geodatenzentrum.de/wmts_basemapde/tile/1.0.0/de_basemapde_web_raster_' + v + '/default/GLOBAL_WEBMERCATOR/{z}/{y}/{x}.png';
+const BASES = {
+  bm:  {name:'basemap.de (farbig)', url:BM('farbe'), max:18, attr:'© basemap.de / BKG', legend:'© basemap.de / BKG, ' + MONAT + ', CC BY 4.0'},
+  bmg: {name:'basemap.de (grau)',   url:BM('grau'),  max:18, attr:'© basemap.de / BKG', legend:'© basemap.de / BKG, ' + MONAT + ', CC BY 4.0'},
+  osm: {name:'OpenStreetMap',       url:'https://tile.openstreetmap.org/{z}/{x}/{y}.png', max:19, attr:'© OpenStreetMap-Mitwirkende', legend:'© OpenStreetMap und Mitwirkende, ODbL'}
+};
+const fresh = () => ({title:'Baustelle\nOrt', k:20, view:null, base:'bm', lines:'all', pts:[], seq:1, v:2});
 let S = fresh();
-try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.pts) S = Object.assign(S, s); } catch(e) {}
+try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.pts) { S = Object.assign(fresh(), s); S.v = s.v; } } catch(e) {}
 
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e) {} };
 
-const map = L.map('map', {zoomSnap:0.25});
+const map = L.map('map', {zoomSnap:0.25, maxZoom:19});
 const showView = () => S.view ? map.setView([S.view[0], S.view[1]], S.view[2]) : map.fitBounds(DE);
 showView();
-L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom:19, crossOrigin:'anonymous', attribution:'© OpenStreetMap-Mitwirkende'}).addTo(map);
 L.control.scale({metric:true, imperial:false, maxWidth:180, position:'bottomleft'}).addTo(map);
 const layer = L.layerGroup().addTo(map);
 map.on('moveend', () => { const c = map.getCenter(); S.view = [c.lat, c.lng, map.getZoom()]; save(); });
+
+// Kartengrundlage. Kacheln werden mit CORS geladen (nötig für den Bildexport).
+// Liefert ein Server kein CORS, wird ohne CORS neu geladen; der Bildexport ist dann gesperrt.
+let base = null, exportOK = true;
+function setBase(key, cors = true){
+  if (!BASES[key]) key = 'bm';
+  const b = BASES[key];
+  if (base) { base.off(); map.removeLayer(base); }
+  let ok = 0, err = 0;
+  const lyr = L.tileLayer(b.url, Object.assign({maxNativeZoom:b.max, maxZoom:19, attribution:b.attr}, cors ? {crossOrigin:'anonymous'} : {}));
+  base = lyr;
+  lyr.on('tileload', () => ok++);
+  if (cors) lyr.on('tileerror', () => {
+    err++;
+    if (base === lyr && ok === 0 && err >= 4) setTimeout(() => { if (base === lyr) setBase(key, false); }, 0);
+  });
+  lyr.addTo(map); lyr.bringToBack();
+  exportOK = cors;
+  S.base = key;
+  $('lsrc').textContent = b.legend;
+  $('basehint').textContent = cors ? '' : 'Hinweis: Dieser Kartendienst erlaubt keinen Bildexport. Für „Bild speichern“ andere Kartengrundlage wählen.';
+}
+$('base').innerHTML = Object.entries(BASES).map(([k, b]) => `<option value="${k}">${b.name}</option>`).join('');
 
 let mode = null;
 const byId = id => S.pts.find(p => p.id === id);
 const of = t => S.pts.filter(p => p.type === t);
 const dist = (a, b) => map.distance([a.lat, a.lng], [b.lat, b.lng]);
+const num = v => { const x = parseFloat(String(v ?? '').replace(',', '.')); return isNaN(x) ? null : x; };
 const fmt = (x, d=1) => x == null || isNaN(x) ? '–' : x.toLocaleString('de-DE', {minimumFractionDigits:d, maximumFractionDigits:d});
+function nearest(p, t){ let best = null, d = Infinity; of(t).forEach(q => { const x = dist(p, q); if (x < d) { d = x; best = q; } }); return best; }
+
+// Alte Projekte (v1: Pegel am Messort, Quelle je Punkt) auf v2 (Messort und Pegel je Maschine) umstellen
+function migrate(){
+  if (S.v === 2) return;
+  of('M').forEach(m => { const a = byId(m.src); if (a && a.mp == null) { a.mp = m.id; if (!a.lm) a.lm = m.lm ?? ''; } });
+  of('A').forEach(a => { if (a.mp == null) { const m = nearest(a, 'M'); a.mp = m ? m.id : null; if (!a.lm) a.lm = m ? (m.lm ?? '') : ''; } });
+  S.v = 2;
+}
 
 function setMode(m){
   mode = mode === m ? null : m;
@@ -171,24 +220,47 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && mode) setM
 map.on('click', e => {
   if (!mode) return;
   const n = of(mode).length + 1;
-  const p = {id: S.seq++, type: mode, lat: e.latlng.lat, lng: e.latlng.lng, name: mode, src: null, mp: null, lm: '', gebiet: 0, zeit: 'tag'};
-  if (mode !== 'A') { const a = nearest(p, 'A'); p.src = a ? a.id : null; }
-  if (mode === 'I') { const m = of('M')[0]; p.mp = m ? m.id : null; }
-  if (n > 1 && mode !== 'I') p.name = mode + n;
-  if (mode === 'I') p.name = 'I' + n;
+  const p = {id: S.seq++, type: mode, lat: e.latlng.lat, lng: e.latlng.lng, name: mode === 'I' ? 'I' + n : (n > 1 ? mode + n : mode)};
+  if (mode === 'A') { const m = nearest(p, 'M'); p.mp = m ? m.id : null; p.lm = ''; }
+  if (mode === 'I') { p.gebiet = 0; p.zeit = 'tag'; }
   S.pts.push(p);
-  // neue A-Punkte als Bezug für bisher unzugeordnete Punkte übernehmen
-  if (mode === 'A') S.pts.forEach(q => { if (q.type !== 'A' && !byId(q.src)) q.src = p.id; });
-  if (mode === 'M') of('I').forEach(q => { if (!byId(q.mp)) q.mp = p.id; });
+  if (mode === 'M') of('A').forEach(a => { if (!byId(a.mp)) a.mp = p.id; });
   all();
 });
-function nearest(p, t){ let best = null, d = Infinity; of(t).forEach(q => { const x = dist(p, q); if (x < d) { d = x; best = q; } }); return best; }
+
+// Ergebnisse je IO und Maschine
+function rows(){
+  const ms = of('A');
+  return of('I').map(i => {
+    const parts = ms.map(a => {
+      const m = byId(a.mp), sI = dist(a, i), sM = m ? dist(a, m) : null;
+      const dL = sM ? S.k * Math.log10(sI / sM) : null, lm = num(a.lm);
+      return {a, m, sI, sM, dL, lm, li: lm != null && dL != null ? lm - dL : null};
+    });
+    const val = parts.filter(x => x.li != null);
+    const sum = val.length ? 10 * Math.log10(val.reduce((t, x) => t + 10 ** (x.li / 10), 0)) : null;
+    const top = val.length ? val.reduce((u, x) => x.li > u.li ? x : u) : null;
+    const rw = RICHTWERTE[i.gebiet || 0];
+    const irw = rw[1] == null ? null : (i.zeit === 'nacht' ? rw[2] : rw[1]);
+    return {i, parts, sum, top, incomplete: val.length < parts.length, irw, ue: sum != null && irw != null ? sum - irw : null};
+  });
+}
+// Zu zeichnende Verbindungen [Maschine, Ziel]
+function links(){
+  const L2 = [];
+  of('A').forEach(a => { const m = byId(a.mp); if (m) L2.push([a, m]); });
+  rows().forEach(r => {
+    if (S.lines === 'max' && r.parts.length > 1) {
+      const t = r.top ? r.top.a : nearest(r.i, 'A');
+      if (t) L2.push([t, r.i]);
+    } else r.parts.forEach(x => L2.push([x.a, r.i]));
+  });
+  return L2;
+}
 
 function drawMap(){
   layer.clearLayers();
-  S.pts.forEach(p => {
-    if (p.type === 'A') return;
-    const a = byId(p.src); if (!a) return;
+  links().forEach(([a, p]) => {
     L.polyline([[a.lat, a.lng], [p.lat, p.lng]], {color:'#8a5a4a', weight:1.5, interactive:false}).addTo(layer);
     const A = map.latLngToLayerPoint([a.lat, a.lng]), P = map.latLngToLayerPoint([p.lat, p.lng]);
     let ang = Math.atan2(P.y - A.y, P.x - A.x) * 180 / Math.PI;
@@ -206,53 +278,52 @@ function drawMap(){
 }
 map.on('zoomend', drawMap);
 
-function srcOptions(p){
-  return '<option value="">–</option>' + of('A').map(a => `<option value="${a.id}" ${a.id === p.src ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
-}
 function drawList(){
   const order = {A:0, M:1, I:2};
   const pts = [...S.pts].sort((x, y) => order[x.type] - order[y.type] || x.id - y.id);
   $('plist').innerHTML = pts.length ? pts.map(p => `<tr>
     <td>${p.type}</td>
     <td><input type="text" data-id="${p.id}" data-f="name" value="${esc(p.name)}"></td>
-    <td>${p.type === 'A' ? '' : `<select data-id="${p.id}" data-f="src">${srcOptions(p)}</select>`}</td>
     <td><button class="del" data-del="${p.id}" title="Löschen">✕</button></td></tr>`).join('')
-    : '<tr><td colspan="4" class="hint">Noch keine Punkte gesetzt.</td></tr>';
+    : '<tr><td colspan="3" class="hint">Noch keine Punkte gesetzt.</td></tr>';
 }
 
-function rows(){
-  return of('I').map(i => {
-    const a = byId(i.src), m = byId(i.mp);
-    const sI = a ? dist(a, i) : null;
-    const sM = a && m ? dist(a, m) : null;
-    const dL = sI && sM ? S.k * Math.log10(sI / sM) : null;
-    const lm = m && m.lm !== '' ? parseFloat(String(m.lm).replace(',', '.')) : null;
-    const li = lm != null && dL != null && !isNaN(lm) ? lm - dL : null;
-    const rw = RICHTWERTE[i.gebiet || 0];
-    const irw = rw[1] == null ? null : (i.zeit === 'nacht' ? rw[2] : rw[1]);
-    return {i, a, m, sI, sM, dL, lm, li, irw, ue: li != null && irw != null ? li - irw : null};
-  });
+function drawMach(){
+  const ms = of('M'), as = of('A');
+  $('mach').innerHTML = !as.length ? '<p class="hint">Baumaschine (A) setzen.</p>' :
+    `<table><thead><tr><th>Maschine</th><th>Messort</th><th class="n">s<sub>M</sub> [m]</th><th>L<sub>M</sub> [dB(A)]</th></tr></thead><tbody>` +
+    as.map(a => { const m = byId(a.mp); return `<tr><td>${esc(a.name)}</td>
+      <td><select data-id="${a.id}" data-f="mp"><option value="">–</option>${ms.map(x => `<option value="${x.id}" ${x.id === a.mp ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></td>
+      <td class="n">${m ? fmt(dist(a, m)) : '–'}</td>
+      <td><input type="text" data-id="${a.id}" data-f="lm" value="${esc(a.lm)}" placeholder="z. B. 72,4" style="width:80px"></td></tr>`; }).join('') +
+    '</tbody></table>' + (ms.length ? '' : '<p class="hint">Messort (M) setzen, um die Korrektur zu berechnen.</p>');
+}
+
+const sign = d => d == null ? '–' : (d >= 0 ? '−' : '+') + fmt(Math.abs(d));
+function verdict(x){
+  if (x.irw == null) return '';
+  const u = x.ue == null ? '' : x.ue > 5 ? `<span class="warn">Überschreitung ${fmt(x.ue)} dB → > 5 dB, Maßnahmen prüfen (Nr. 4.1)</span>` : x.ue > 0 ? `<span class="warn">Überschreitung ${fmt(x.ue)} dB</span>` : `<span class="ok">eingehalten (${fmt(x.ue)} dB)</span>`;
+  return `<span class="hint">IRW ${x.irw} dB(A)</span> ${u}`;
 }
 function drawCorr(){
-  const ms = of('M');
-  const mInputs = ms.map(m => `<div class="row" style="margin:3px 0"><span style="flex:0 0 90px">${esc(m.name)}: L<sub>M</sub></span>
-    <input type="text" data-id="${m.id}" data-f="lm" value="${esc(m.lm)}" placeholder="dB(A), z. B. 72,4"><span style="flex:0 0 40px">dB(A)</span></div>`).join('');
-  const r = rows();
-  $('corr').innerHTML = (ms.length ? `<label>Gemessene Pegel am Messort (Wirkpegel / Beurteilungspegel)</label>${mInputs}` : '<p class="hint">Messort (M) setzen, um die Korrektur zu berechnen.</p>') +
-    (r.length ? `<table style="margin-top:8px"><thead><tr><th>IO</th><th>Messort</th><th class="n">s<sub>M</sub> [m]</th><th class="n">s<sub>I</sub> [m]</th><th class="n">ΔL [dB]</th><th class="n">L<sub>I</sub></th></tr></thead><tbody>` +
-    r.map(x => `<tr><td>${esc(x.i.name)}<br><span class="hint">${x.a ? esc(x.a.name) : 'keine Quelle'}</span></td>
-      <td><select data-id="${x.i.id}" data-f="mp"><option value="">–</option>${ms.map(m => `<option value="${m.id}" ${m.id === x.i.mp ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></td>
-      <td class="n">${fmt(x.sM)}</td><td class="n">${fmt(x.sI)}</td><td class="n"><b>${x.dL == null ? '–' : (x.dL >= 0 ? '−' : '+') + fmt(Math.abs(x.dL))}</b></td><td class="n">${fmt(x.li)}</td></tr>
-      <tr><td colspan="6"><div class="row"><select data-id="${x.i.id}" data-f="gebiet">${RICHTWERTE.map((g, k) => `<option value="${k}" ${k == x.i.gebiet ? 'selected' : ''}>${g[0]}${g[1] ? ` (${g[1]}/${g[2]})` : ''}</option>`).join('')}</select>
+  const r = rows(), multi = of('A').length > 1;
+  $('corr').innerHTML = !r.length ? '<p class="hint">Immissionsort (I) setzen.</p>' :
+    `<table><thead><tr><th>IO / Maschine</th><th class="n">s<sub>M</sub> [m]</th><th class="n">s<sub>I</sub> [m]</th><th class="n">ΔL [dB]</th><th class="n">L<sub>I</sub> [dB(A)]</th></tr></thead><tbody>` +
+    r.map(x => `<tr><td colspan="5" style="padding-top:10px"><b>${esc(x.i.name)}</b></td></tr>` +
+      x.parts.map(y => `<tr><td style="padding-left:12px">${esc(y.a.name)}${y.m ? '' : ' <span class="hint">(kein Messort)</span>'}</td>
+        <td class="n">${fmt(y.sM)}</td><td class="n">${fmt(y.sI)}</td><td class="n">${sign(y.dL)}</td><td class="n">${fmt(y.li)}</td></tr>`).join('') +
+      (multi ? `<tr><td style="padding-left:12px"><b>Summe (energetisch)</b>${x.incomplete && x.sum != null ? ' <span class="hint">unvollständig</span>' : ''}</td><td></td><td></td><td></td><td class="n"><b>${fmt(x.sum)}</b></td></tr>` : '') +
+      `<tr><td colspan="5"><div class="row"><select data-id="${x.i.id}" data-f="gebiet">${RICHTWERTE.map((g, k) => `<option value="${k}" ${k == x.i.gebiet ? 'selected' : ''}>${g[0]}${g[1] ? ` (${g[1]}/${g[2]})` : ''}</option>`).join('')}</select>
       <select data-id="${x.i.id}" data-f="zeit" style="flex:0 0 90px"><option value="tag" ${x.i.zeit !== 'nacht' ? 'selected' : ''}>tags</option><option value="nacht" ${x.i.zeit === 'nacht' ? 'selected' : ''}>nachts</option></select></div>
-      ${x.irw != null ? `<span class="hint">IRW ${x.irw} dB(A)</span> ` + (x.ue == null ? '' : x.ue > 5 ? `<span class="warn">Überschreitung ${fmt(x.ue)} dB → > 5 dB, Maßnahmen prüfen (Nr. 4.1)</span>` : x.ue > 0 ? `<span class="warn">Überschreitung ${fmt(x.ue)} dB</span>` : `<span class="ok">eingehalten (${fmt(x.ue)} dB)</span>`) : ''}</td></tr>`).join('') +
-    '</tbody></table>' : '');
+      ${verdict(x)}${x.incomplete && x.sum != null ? '<br><span class="warn">Nicht für alle Maschinen liegt ein Messwert vor.</span>' : ''}</td></tr>`).join('') +
+    '</tbody></table>';
 }
 
 function all(){
   $('title').value = S.title; $('ltitle').textContent = S.title; $('k').value = S.k;
   $('stamp').textContent = 'Stand: ' + new Date().toLocaleDateString('de-DE');
-  drawMap(); drawList(); drawCorr(); save();
+  $('k').value = S.k; $('lines').value = S.lines; $('base').value = S.base;
+  drawMap(); drawList(); drawMach(); drawCorr(); save();
 }
 
 // Eingaben (Delegation)
@@ -260,18 +331,20 @@ document.querySelector('aside').addEventListener('change', e => {
   const t = e.target, p = byId(+t.dataset.id);
   if (p && t.dataset.f) {
     const f = t.dataset.f;
-    p[f] = (f === 'src' || f === 'mp') ? (t.value ? +t.value : null) : (f === 'gebiet' ? +t.value : t.value);
+    p[f] = f === 'mp' ? (t.value ? +t.value : null) : (f === 'gebiet' ? +t.value : t.value);
     all();
   }
 });
 document.querySelector('aside').addEventListener('click', e => {
   const d = e.target.dataset.del; if (!d) return;
   const id = +d; S.pts = S.pts.filter(p => p.id !== id);
-  S.pts.forEach(p => { if (p.src === id) p.src = null; if (p.mp === id) p.mp = null; });
+  S.pts.forEach(p => { if (p.mp === id) p.mp = null; });
   all();
 });
 $('title').addEventListener('input', () => { S.title = $('title').value; $('ltitle').textContent = S.title; save(); });
 $('k').onchange = () => { S.k = +$('k').value; all(); };
+$('lines').onchange = () => { S.lines = $('lines').value; all(); };
+$('base').onchange = () => { setBase($('base').value); save(); };
 
 // Adresssuche
 async function search(){
@@ -310,9 +383,7 @@ function renderSheet(scale){
     c.fillStyle = '#000'; c.fillText(txt, x + 3, y + 0.5);
     return w;
   };
-  S.pts.forEach(p => {
-    if (p.type === 'A') return;
-    const a = byId(p.src); if (!a) return;
+  links().forEach(([a, p]) => {
     const A = cp(a), P = cp(p);
     c.strokeStyle = '#8a5a4a'; c.lineWidth = 1.5;
     c.beginPath(); c.moveTo(A.x, A.y); c.lineTo(P.x, P.y); c.stroke();
@@ -343,7 +414,7 @@ function renderSheet(scale){
     c.font = '11px Arial'; c.fillStyle = '#333'; c.fillText(sl.textContent, r.x + 5, r.y + r.h / 2);
   }
   c.font = '11px Arial';
-  const at = '© OpenStreetMap-Mitwirkende', aw = c.measureText(at).width + 8;
+  const at = BASES[S.base].attr, aw = c.measureText(at).width + 8;
   c.fillStyle = 'rgba(255,255,255,.85)'; c.fillRect(m.x + m.w - aw, m.y + m.h - 16, aw, 16);
   c.fillStyle = '#333'; c.fillText(at, m.x + m.w - aw + 4, m.y + m.h - 8);
   c.restore();
@@ -387,6 +458,7 @@ function renderSheet(scale){
 }
 function sheetBlob(){
   setMode(null);
+  if (!exportOK) return Promise.reject(new Error('Kartendienst ohne CORS'));
   return new Promise((ok, fail) => {
     try { renderSheet(2).toBlob(b => b ? ok(b) : fail(new Error('leer')), 'image/png'); }
     catch(e) { fail(e); }
@@ -400,7 +472,7 @@ $('png').onclick = async () => {
     a.download = 'Lageplan_' + ((S.title.split('\n')[0] || 'Messung').replace(/[^\wäöüÄÖÜß-]+/g, '_')) + '_' + new Date().toLocaleDateString('de-DE').replace(/\./g, '-') + '.png';
     document.body.appendChild(a); a.click(); a.remove();
     flash('png', 'Gespeichert ✓', 'Bild speichern (PNG)');
-  } catch(e) { flash('png', 'Export fehlgeschlagen', 'Bild speichern (PNG)'); console.error(e); }
+  } catch(e) { flash('png', exportOK ? 'Export fehlgeschlagen' : 'Andere Kartengrundlage wählen', 'Bild speichern (PNG)'); console.error(e); }
 };
 $('cpimg').onclick = async () => {
   try { await navigator.clipboard.write([new ClipboardItem({'image/png': sheetBlob()})]); flash('cpimg', 'Kopiert ✓ – in Word einfügen', 'Bild kopieren'); }
@@ -418,12 +490,15 @@ $('save').onclick = () => {
 $('loadb').onclick = () => $('file').click();
 $('file').onchange = async () => {
   const f = $('file').files[0]; if (!f) return;
-  try { const s = JSON.parse(await f.text()); if (s.pts) { S = Object.assign(fresh(), s); showView(); all(); } } catch(e) { alert('Datei konnte nicht gelesen werden.'); }
+  try { const s = JSON.parse(await f.text()); if (s.pts) { S = Object.assign(fresh(), s); S.v = s.v; migrate(); showView(); setBase(S.base); all(); } } catch(e) { alert('Datei konnte nicht gelesen werden.'); }
   $('file').value = '';
 };
 $('copy').onclick = async () => {
-  const lines = [['IO','Quelle','Messort','s_M [m]','s_I [m]','dL [dB]','L_M [dB(A)]','L_I [dB(A)]','IRW [dB(A)]','Überschreitung [dB]'].join('\t')];
-  rows().forEach(x => lines.push([x.i.name, x.a?.name ?? '', x.m?.name ?? '', fmt(x.sM), fmt(x.sI), fmt(x.dL), fmt(x.lm), fmt(x.li), x.irw ?? '', fmt(x.ue)].join('\t')));
+  const lines = [['IO','Maschine','Messort','s_M [m]','s_I [m]','dL [dB]','L_M [dB(A)]','L_I [dB(A)]','IRW [dB(A)]','Überschreitung [dB]'].join('\t')];
+  rows().forEach(x => {
+    x.parts.forEach(y => lines.push([x.i.name, y.a.name, y.m?.name ?? '', fmt(y.sM), fmt(y.sI), fmt(y.dL), fmt(y.lm), fmt(y.li), '', ''].join('\t')));
+    lines.push([x.i.name, x.parts.length > 1 ? 'Summe (energetisch)' : 'Ergebnis', '', '', '', '', '', fmt(x.sum), x.irw ?? '', fmt(x.ue)].join('\t'));
+  });
   try { await navigator.clipboard.writeText(lines.join('\n')); $('copy').textContent = 'Kopiert ✓'; } catch(e) { $('copy').textContent = 'Kopieren nicht erlaubt'; }
   setTimeout(() => $('copy').textContent = 'Tabelle kopieren', 1500);
 };
@@ -440,9 +515,11 @@ $('reset').onclick = () => {
   setMode(null);
   try { localStorage.removeItem(KEY); } catch(e) {}
   S = fresh(); $('q').value = '';
-  map.fitBounds(DE); all();
+  map.fitBounds(DE); setBase(S.base); all();
 };
 
+migrate();
+setBase(S.base);
 all();
 }
 </script>
