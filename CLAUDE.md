@@ -12,5 +12,6 @@
 
 ## Projekt
 
-- Das Tool ist eine einzelne Datei `index.html` (Leaflet 1.9.4 von cdnjs, OSM-Kacheln, kein Build).
+- Das Tool ist eine einzelne Datei `index.html`, kein Build. Leaflet 1.9.4 liegt lokal unter `vendor/leaflet/`.
+- Kartengrundlagen: basemap.de (Standard) und OSM. Projektdaten-Format v2: Messort (`mp`) und Pegel (`lm`) je Maschine; ältere Stände werden in `migrate()` umgestellt.
 - Sprache der Oberfläche und Doku: Deutsch.
