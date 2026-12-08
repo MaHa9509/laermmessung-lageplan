@@ -97,7 +97,7 @@ td input,td select{padding:2px 4px;font-size:12px}
     <button id="save">Speichern (.json)</button>
     <button id="loadb">Laden</button>
   </div>
-  <div class="row" style="margin-top:6px"><button id="copy">Tabelle kopieren</button><button id="clear">Alles löschen</button></div>
+  <div class="row" style="margin-top:6px"><button id="copy">Tabelle kopieren</button><button id="reset">Alles zurücksetzen</button></div>
   <input type="file" id="file" accept=".json" hidden>
   <p class="hint">Der Stand wird zusätzlich automatisch im Browser gespeichert.</p>
 </aside>
@@ -137,14 +137,18 @@ const RICHTWERTE = [ // AVV Baulärm Nr. 3.1.1, dB(A) tags / nachts
   ['f) Kur/Krankenhaus', 45, 35]
 ];
 const NAMES = {A:'Baumaschine', I:'Immissionsort', M:'Messort'};
-let S = {title:'Baustelle\nOrt', k:20, view:[53.9935,10.776,17], pts:[], seq:1};
+const DE = [[47.27, 5.87], [55.06, 15.04]]; // Deutschland (Bounding Box)
+const fresh = () => ({title:'Baustelle\nOrt', k:20, view:null, pts:[], seq:1});
+let S = fresh();
 try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.pts) S = Object.assign(S, s); } catch(e) {}
 
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e) {} };
 
-const map = L.map('map', {zoomSnap:0.25}).setView([S.view[0], S.view[1]], S.view[2]);
+const map = L.map('map', {zoomSnap:0.25});
+const showView = () => S.view ? map.setView([S.view[0], S.view[1]], S.view[2]) : map.fitBounds(DE);
+showView();
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom:19, crossOrigin:'anonymous', attribution:'© OpenStreetMap-Mitwirkende'}).addTo(map);
 L.control.scale({metric:true, imperial:false, maxWidth:180, position:'bottomleft'}).addTo(map);
 const layer = L.layerGroup().addTo(map);
@@ -414,7 +418,7 @@ $('save').onclick = () => {
 $('loadb').onclick = () => $('file').click();
 $('file').onchange = async () => {
   const f = $('file').files[0]; if (!f) return;
-  try { const s = JSON.parse(await f.text()); if (s.pts) { S = s; map.setView([S.view[0], S.view[1]], S.view[2]); all(); } } catch(e) { alert('Datei konnte nicht gelesen werden.'); }
+  try { const s = JSON.parse(await f.text()); if (s.pts) { S = Object.assign(fresh(), s); showView(); all(); } } catch(e) { alert('Datei konnte nicht gelesen werden.'); }
   $('file').value = '';
 };
 $('copy').onclick = async () => {
@@ -423,7 +427,21 @@ $('copy').onclick = async () => {
   try { await navigator.clipboard.writeText(lines.join('\n')); $('copy').textContent = 'Kopiert ✓'; } catch(e) { $('copy').textContent = 'Kopieren nicht erlaubt'; }
   setTimeout(() => $('copy').textContent = 'Tabelle kopieren', 1500);
 };
-$('clear').onclick = () => { if (confirm('Alle Punkte löschen?')) { S.pts = []; all(); } };
+// Zurücksetzen: erster Klick fragt nach, zweiter Klick (innerhalb 4 s) führt aus
+let resetArmed = null;
+$('reset').onclick = () => {
+  if (!resetArmed) {
+    $('reset').textContent = 'Wirklich alles löschen?'; $('reset').classList.add('on');
+    resetArmed = setTimeout(() => { resetArmed = null; $('reset').textContent = 'Alles zurücksetzen'; $('reset').classList.remove('on'); }, 4000);
+    return;
+  }
+  clearTimeout(resetArmed); resetArmed = null;
+  $('reset').textContent = 'Alles zurücksetzen'; $('reset').classList.remove('on');
+  setMode(null);
+  try { localStorage.removeItem(KEY); } catch(e) {}
+  S = fresh(); $('q').value = '';
+  map.fitBounds(DE); all();
+};
 
 all();
 }
